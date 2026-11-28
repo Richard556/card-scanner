@@ -18,6 +18,7 @@
    Each card is saved as one image: a magenta strip on top, front on the left, back on the right. */
 :root{--bg:#111013;--ink:#f5f2f3;--mute:#a59ca0;--red:#c8102e;--gold:#ffcb05;--ok:#3ddc84;--panel:#1d1a1e}
 *{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system,system-ui,Segoe UI,Roboto,sans-serif}
 body{display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
 header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px}
@@ -53,6 +54,16 @@ input[type=range]{width:100%;accent-color:var(--red)}
 details{font-size:14px;color:var(--mute)}
 details summary{min-height:40px;display:flex;align-items:center;cursor:pointer}
 .err{color:#ff8a9a}
+.grade{display:grid;grid-template-columns:auto auto;justify-content:start;column-gap:12px;align-items:baseline;margin-top:2px}
+.grade span{color:var(--mute);font-size:14px}.grade span:last-child{grid-column:1/-1}
+.grade b{font-size:34px;line-height:1;color:var(--gold)}
+.sheet{position:fixed;inset:0;background:var(--bg);z-index:5;overflow:auto;padding:env(safe-area-inset-top) 14px calc(20px + env(safe-area-inset-bottom))}
+.sheet header{padding:10px 0}
+.sum{color:var(--mute);margin:0 0 8px}.note{color:var(--mute);font-size:14px}
+.res{display:grid;grid-template-columns:48px minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 0;border-top:1px solid #2c272b}
+.res img{width:48px;border-radius:4px}.res small{display:block;color:var(--mute);font-size:13px}
+.rg{font-weight:800;font-size:20px;color:var(--gold);text-align:right;white-space:nowrap}.rg small{font-weight:500;color:var(--mute);font-size:12px}
+.empty{color:var(--mute)}
 </style>
 </head>
 <body>
@@ -70,6 +81,7 @@ details summary{min-height:40px;display:flex;align-items:center;cursor:pointer}
   <div class="banner" id="banner" hidden>
     <b id="msg">Place a card</b>
     <small id="sub"></small>
+    <div class="grade" id="grade" hidden></div>
     <div class="meters"><span>Card<i><b id="mp"></b></i></span><span>Movement<i><b id="mm"></b></i></span></div>
   </div>
 </div>
@@ -78,7 +90,8 @@ details summary{min-height:40px;display:flex;align-items:center;cursor:pointer}
 <div class="controls">
   <div class="row">
     <button id="snap" disabled>Capture now</button>
-    <button id="undo" disabled>Undo last card</button>
+    <button id="undo" disabled>Undo last</button>
+    <button id="resbtn">Results (0)</button>
   </div>
   <button class="pri" id="save" disabled>Save cards to phone</button>
   <details><summary>Camera and sensitivity</summary>
@@ -91,14 +104,97 @@ details summary{min-height:40px;display:flex;align-items:center;cursor:pointer}
   </details>
 </div>
 
+<section class="sheet" id="results" hidden aria-label="Scan results">
+  <header><h1>Results</h1><button id="resclose">Close</button></header>
+  <p class="sum" id="ressum"></p>
+  <div id="reslist"></div>
+  <p class="note">Centering is measured on the phone. For corners, edges and surface, grade the saved scans in the Card Auto-Grader.</p>
+</section>
 <script>
 {
+/*PURE*/
+const median=a=>{const s=[...a].sort((x,y)=>x-y),n=s.length;return n?(n%2?s[n>>1]:(s[n/2-1]+s[n/2])/2):NaN};
+// Find the card's outer edges against the background, plus how tilted it is.
+function findCard(d,W,H){
+  const n=Math.max(4,Math.round(Math.min(W,H)*0.02));
+  const patch=(x0,y0)=>{const s=[0,0,0];for(let y=y0;y<y0+n;y++)for(let x=x0;x<x0+n;x++){const i=(y*W+x)*4;s[0]+=d[i];s[1]+=d[i+1];s[2]+=d[i+2]}return s.map(v=>v/(n*n))};
+  const cs=[patch(0,0),patch(W-n,0),patch(0,H-n),patch(W-n,H-n)];
+  const bg=[0,1,2].map(j=>median(cs.map(c=>c[j])));
+  const m=new Uint8Array(W*H);
+  for(let p=0,i=0;p<W*H;p++,i+=4){const a=d[i]-bg[0],b=d[i+1]-bg[1],c=d[i+2]-bg[2];m[p]=a*a+b*b+c*c>3025?1:0}
+  const col=new Array(W).fill(0);
+  for(let y=0;y<H;y++){const r=y*W;for(let x=0;x<W;x++)col[x]+=m[r+x]}
+  const cmax=Math.max(...col);if(cmax<H*0.15)return {ok:false,bg};
+  const L=col.findIndex(v=>v>cmax*0.5),R=W-1-[...col].reverse().findIndex(v=>v>cmax*0.5);
+  const row=new Array(H).fill(0);
+  for(let y=0;y<H;y++){const r=y*W;for(let x=L;x<=R;x++)row[y]+=m[r+x]}
+  const rmax=Math.max(...row);
+  const T=row.findIndex(v=>v>rmax*0.5),B=H-1-[...row].reverse().findIndex(v=>v>rmax*0.5);
+  if(R-L<W*0.2||B-T<H*0.2)return {ok:false,bg};
+  const firstX=y=>{const r=y*W;for(let x=0;x<W-2;x++){if(m[r+x]&&m[r+x+1]&&m[r+x+2])return x}return NaN};
+  const at=f=>{const yc=Math.round(T+f*(B-T)),a=[];for(let k=-4;k<=4;k++)a.push(firstX(yc+k));return [yc,median(a.filter(v=>!isNaN(v)))]};
+  const [y1,x1]=at(0.2),[y2,x2]=at(0.8);
+  const angle=isNaN(x1)||isNaN(x2)?0:Math.atan2(x2-x1,y2-y1);
+  return {ok:true,L,R,T,B,angle,bg};
+}
+// Scan inward from each edge to find where the border colour ends.
+function findInner(d,W,H,b){
+  const cw=b.R-b.L,ch=b.B-b.T;
+  const get=(x,y)=>{const i=(Math.round(y)*W+Math.round(x))*4;return [d[i],d[i+1],d[i+2]]};
+  const far=(p,c)=>{const a=p[0]-c[0],e=p[1]-c[1],f=p[2]-c[2];return a*a+e*e+f*f>1600};
+  const pt={l:(o,t)=>[b.L+o,b.T+t*ch],r:(o,t)=>[b.R-o,b.T+t*ch],t:(o,t)=>[b.L+t*cw,b.T+o],b:(o,t)=>[b.L+t*cw,b.B-o]};
+  const out={},sure={};
+  for(const s of ['l','r','t','b']){
+    const hits=[];
+    for(let k=0;k<=30;k++){
+      const t=0.25+0.5*k/30,ref=[0,0,0];let n=0;
+      for(let o=Math.round(cw*0.008);o<=Math.round(cw*0.015);o++){const p=get(...pt[s](o,t));ref[0]+=p[0];ref[1]+=p[1];ref[2]+=p[2];n++}
+      for(let j=0;j<3;j++)ref[j]/=n;
+      for(let o=Math.round(cw*0.017);o<cw*0.16;o++){
+        if(far(get(...pt[s](o,t)),ref)&&far(get(...pt[s](o+1,t)),ref)&&far(get(...pt[s](o+2,t)),ref)){hits.push(o);break}
+      }
+    }
+    if(hits.length<10){out[s]=null;sure[s]=false;continue}
+    const med=median(hits),mad=median(hits.map(h=>Math.abs(h-med)));
+    out[s]=med;sure[s]=mad<=Math.max(2,cw*0.004);
+  }
+  return {out,sure};
+}
+/*ENDPURE*/
 const $=s=>document.querySelector(s);
+/* ---------- centering (runs on the phone, no internet needed) ---------- */
+const PF=[[55,10],[60,9],[65,8],[70,7],[80,6],[85,5],[90,3]],PB=[[75,10],[90,9]];
+const BF=[[52,10],[55,9.5],[60,9],[65,8.5],[70,8],[75,7],[80,6],[85,5],[90,4]],BB=[[55,10],[60,9.5],[65,9],[70,8.5],[75,8],[80,7],[85,6],[90,5],[95,4]];
+const tier=(x,t,fb)=>{for(const[l,g]of t)if(x<=l+1e-9)return g;return fb};
+const rs=b=>Math.round(b)+'/'+Math.round(100-b);
+const PSA_NAMES={10:'Gem Mint',9:'Mint',8:'NM-MT',7:'Near Mint',6:'EX-MT',5:'Excellent',4:'VG-EX',3:'Very Good',2:'Good',1:'Poor'};
+function scaled(src,max){const w0=src.width,h0=src.height,k=Math.min(1,max/Math.max(w0,h0)),c=document.createElement('canvas');c.width=Math.round(w0*k);c.height=Math.round(h0*k);c.getContext('2d').drawImage(src,0,0,c.width,c.height);return c}
+const pix=c=>c.getContext('2d',{willReadFrequently:true}).getImageData(0,0,c.width,c.height).data;
+function rot(c,ang,bg){const n=document.createElement('canvas');n.width=c.width;n.height=c.height;const x=n.getContext('2d');x.fillStyle=`rgb(${bg.map(Math.round).join(',')})`;x.fillRect(0,0,n.width,n.height);x.translate(n.width/2,n.height/2);x.rotate(ang);x.drawImage(c,-c.width/2,-c.height/2);return n}
+function measure(frame){
+  try{
+    let c=scaled(frame,1600);const W=c.width,H=c.height;let a=findCard(pix(c),W,H);
+    if(a.ok&&Math.abs(a.angle)>0.004&&Math.abs(a.angle)<0.2){c=rot(c,a.angle,a.bg);a=findCard(pix(c),W,H)}
+    if(!a.ok)return {ok:false};
+    const {out,sure}=findInner(pix(c),W,H,a),cw=a.R-a.L,d=cw*0.055;
+    const l=out.l??d,r=out.r??d,t=out.t??d,b=out.b??d,lr=l/(l+r)*100,tb=t/(t+b)*100;
+    const wl=Math.max(lr,100-lr),wt=Math.max(tb,100-tb);
+    const th=document.createElement('canvas');th.width=120;th.height=Math.round(120*(a.B-a.T)/cw);th.getContext('2d').drawImage(c,a.L,a.T,cw,a.B-a.T,0,0,th.width,th.height);
+    return {ok:true,lr,tb,w:Math.max(wl,wt),unsure:['l','r','t','b'].filter(k=>!sure[k]).length,thumb:th.toDataURL('image/jpeg',.7)};
+  }catch(e){return {ok:false}}
+}
+function centeringGrade(f,b){
+  if(!f.ok)return {ok:false};
+  const psa=Math.min(tier(f.w,PF,1),b&&b.ok?tier(b.w,PB,2):10),bgs=Math.min(tier(f.w,BF,2),b&&b.ok?tier(b.w,BB,2):10);
+  return {ok:true,psa,bgs,unsure:f.unsure+(b&&b.ok?b.unsure:0)+(b&&!b.ok?1:0)};
+}
+const resLine=c=>!c.g.ok?'Couldn’t measure centering. Check this one in the grader.':`Front ${rs(c.f.w)}${c.b?c.b.ok?' · Back '+rs(c.b.w):' · Back not measured':' · No back'}${c.g.unsure?' · check borders in the grader':''}`;
+
 const video=$('#video'),SW=96;
 const small=document.createElement('canvas'),sx=small.getContext('2d',{willReadFrequently:true});
 const Cap=window.Capacitor,native=!!(Cap&&Cap.isNativePlatform&&Cap.isNativePlatform()),FS=native&&Cap.Plugins?Cap.Plugins.Filesystem:null,KA=native&&Cap.Plugins?Cap.Plugins.KeepAwake:null;
 const b64=b=>new Promise((r,j)=>{const f=new FileReader();f.onload=()=>r(String(f.result).split(',')[1]);f.onerror=j;f.readAsDataURL(b)});
-let stream=null,base=null,prev=null,state='off',stable=0,sawMove=false,gone=0,frontBlob=null,frontSnap=null,cards=[],timer=null,audio=null,wake=null;
+let frontCanvas=null,stream=null,base=null,prev=null,state='off',stable=0,sawMove=false,gone=0,frontBlob=null,frontSnap=null,cards=[],timer=null,audio=null,wake=null;
 
 function gray(){
   const vw=video.videoWidth,vh=video.videoHeight;if(!vw)return null;
@@ -124,22 +220,30 @@ async function compose(front,back){
   x.drawImage(front,0,strip,W,H);if(back)x.drawImage(back,W,strip,W,H);
   return toBlob(c,.9);
 }
-async function addCard(back){
+async function addCard(back,backCanvas){
   const fi=await loadBlob(frontBlob),blob=await compose(fi,back||null);frontBlob=null;
-  const n=cards.length+1,name=`card-${String(n).padStart(3,'0')}-${Date.now()}.jpg`;
-  const card={blob,name,url:URL.createObjectURL(blob)};cards.push(card);
+  const f=measure(frontCanvas),bm=backCanvas?measure(backCanvas):null,g=centeringGrade(f,bm);frontCanvas=null;
+  const n=cards.length+1,name=`card-${String(n).padStart(3,'0')}-${g.ok?'psa'+g.psa:'unmeasured'}-${Date.now()}.jpg`;
+  const card={blob,name,url:URL.createObjectURL(blob),f,b:bm,g,n,time:Date.now()};cards.push(card);
   if(FS){try{await FS.writeFile({path:'CardScans/'+name,data:await b64(blob),directory:'DOCUMENTS',recursive:true});card.saved=true}catch(e){card.saved=false;say('Couldn’t save to the phone',String(e.message||e))}}
   renderThumbs();
 }
+function saveHistory(){try{localStorage.setItem('scan-results',JSON.stringify(cards.map(c=>({n:c.n,name:c.name,f:c.f,b:c.b,g:c.g,time:c.time}))))}catch(e){}}
+function renderResults(){
+  $('#reslist').innerHTML=cards.length?cards.slice().reverse().map(c=>`<div class="res"><img src="${c.f&&c.f.thumb?c.f.thumb:c.url}" alt=""><div><b>Card ${c.n}</b><small>${resLine(c)}</small></div><div class="rg">${c.g.ok?`PSA ${c.g.psa}<small>BGS ${c.g.bgs}</small>`:'—'}</div></div>`).join(''):'<p class="empty">No cards scanned yet.</p>';
+  const ok=cards.filter(c=>c.g.ok);$('#ressum').textContent=ok.length?`${cards.length} card${cards.length>1?'s':''} · ${ok.filter(c=>c.g.psa==10).length} could reach PSA 10 on centering`:'';
+}
 function renderThumbs(){
+  renderResults();saveHistory();$('#resbtn').textContent=`Results (${cards.length})`;
   $('#count').textContent=cards.length+(cards.length==1?' card':' cards');
   $('#thumbs').innerHTML='';cards.forEach(c=>{const i=document.createElement('img');i.src=c.url;i.alt='';$('#thumbs').appendChild(i)});
   $('#thumbs').scrollLeft=1e6;$('#undo').disabled=!cards.length;$('#save').disabled=!cards.length;
   $('#save').textContent=cards.length?`Save ${cards.length} card${cards.length>1?'s':''} to phone`:'Save cards to phone';
   if(FS){$('#save').disabled=true;$('#save').textContent=cards.length?`${cards.filter(c=>c.saved).length} saved in Documents › CardScans`:'Cards save automatically to Documents › CardScans'}
 }
-async function captureFront(){frontBlob=await toBlob(grab());frontSnap=prev;flash();beep(880);state='flip';sawMove=false;stable=0;say('Front captured. Flip the card','Turn it over in the same spot.','flip')}
-async function captureBack(){const b=await toBlob(grab());const bi=await loadBlob(b);flash();beep(1320);await addCard(bi);state='remove';gone=0;say('Done. Remove the card',`Card ${cards.length} saved.`,'go')}
+async function captureFront(){frontCanvas=grab();frontBlob=await toBlob(frontCanvas);frontSnap=prev;flash();beep(880);state='flip';sawMove=false;stable=0;say('Front captured. Flip the card','Turn it over in the same spot.','flip')}
+async function captureBack(){const bc=grab(),b=await toBlob(bc);const bi=await loadBlob(b);flash();beep(1320);await addCard(bi,bc);state='remove';gone=0;showResult('Done. Remove the card')}
+function showResult(head){const c=cards[cards.length-1];say(head,`Card ${cards.length}: `+resLine(c),'go');$('#grade').hidden=!c.g.ok;if(c.g.ok){$('#grade').innerHTML=`<span>Card ${cards.length} centering allows up to</span><b>PSA ${c.g.psa}</b><span>${PSA_NAMES[c.g.psa]} · BGS ${c.g.bgs}</span>`}}
 
 function tick(){
   const g=gray();if(!g)return;
@@ -147,13 +251,13 @@ function tick(){
   $('#mp').style.width=Math.min(100,pres*400)+'%';$('#mm').style.width=Math.min(100,move*1500)+'%';
   const P=0.08/sens(),A=0.03/sens(),M=0.006*sens(),need=8;
   if(state=='empty'){
-    if(pres>P){state='front';stable=0;say('Hold still…','Taking the front.')}
+    if(pres>P){state='front';stable=0;$('#grade').hidden=true;say('Hold still…','Taking the front.')}
     else if(move<M&&pres<P/3)base=g; // follow slow lighting changes
   }else if(state=='front'){
     if(pres<A){state='empty';say('Place a card','Front side up.');return}
     stable=move<M?stable+1:0;if(stable>=need){state='busy';captureFront()}
   }else if(state=='flip'){
-    if(pres<A){gone++;if(gone>10){state='busy';addCard(null).then(()=>{state='empty';say('Saved front only','Place the next card.')})}return}
+    if(pres<A){gone++;if(gone>10){state='busy';addCard(null).then(()=>{state='empty';showResult('Saved front only')})}return}
     gone=0;
     if(move>0.03)sawMove=true;
     stable=sawMove&&move<M?stable+1:0;
@@ -190,7 +294,9 @@ document.addEventListener('visibilitychange',async()=>{if(document.visibilitySta
 $('#cam').addEventListener('change',async e=>{try{await startCam(e.target.value)}catch(err){say('Couldn’t switch camera',String(err.message||err))}});
 $('#recal').addEventListener('click',()=>{base=gray();prev=base;state='empty';frontBlob=null;say('Place a card','Empty stand re-learned.')});
 $('#snap').addEventListener('click',()=>{if(state=='flip')captureBack();else if(state=='empty'||state=='front'||state=='remove'){state='busy';captureFront()}});
-$('#undo').addEventListener('click',async()=>{const c=cards.pop();if(c){URL.revokeObjectURL(c.url);if(FS&&c.saved)try{await FS.deleteFile({path:'CardScans/'+c.name,directory:'DOCUMENTS'})}catch(e){}}renderThumbs()});
+$('#resbtn').addEventListener('click',()=>{renderResults();$('#results').hidden=false});
+$('#resclose').addEventListener('click',()=>{$('#results').hidden=true});
+$('#undo').addEventListener('click',async()=>{$('#grade').hidden=true;const c=cards.pop();if(c){URL.revokeObjectURL(c.url);if(FS&&c.saved)try{await FS.deleteFile({path:'CardScans/'+c.name,directory:'DOCUMENTS'})}catch(e){}}renderThumbs()});
 $('#save').addEventListener('click',async()=>{
   const files=cards.map(c=>new File([c.blob],c.name,{type:'image/jpeg'}));
   try{if(navigator.canShare&&navigator.canShare({files})){await navigator.share({files,title:'Card scans'});return}}catch(e){if(e.name=='AbortError')return}
