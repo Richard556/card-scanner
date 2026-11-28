@@ -1,0 +1,6 @@
+{
+  "appId": "io.github.richard556.cardscanner",
+  "appName": "Card Scanner",
+  "webDir": "www",
+  "android": { "backgroundColor": "#111013" }
+}

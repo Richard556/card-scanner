@@ -1,0 +1,67 @@
+name: Build Android app
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install
+        run: npm ci || npm install
+
+      - name: Prepare Android project
+        run: |
+          npm run www
+          npx cap add android
+          npx @capacitor/assets generate --android
+          node scripts/patch-android.js
+          npx cap sync android
+
+      - name: Use the app's signing key (so updates install over the old version)
+        env:
+          KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            mkdir -p ~/.android
+            echo "$KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+          fi
+
+      - name: Build APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk ../CardScanner.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CardScanner
+          path: CardScanner.apk
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}" CardScanner.apk \
+            --title "Card Scanner build ${{ github.run_number }}" \
+            --notes "Open this page on your Android phone, tap CardScanner.apk to download, then open it to install." \
+            --latest

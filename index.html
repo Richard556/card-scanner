@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#111013">
+<title>Card Scanner</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Scanner">
+<style>
+/* Card Scanner: runs on the phone mounted on the scanning stand.
+   Watches the camera, captures the front when a card is placed and still,
+   waits for a flip, captures the back, then waits for the card to be removed.
+   Each card is saved as one image: a magenta strip on top, front on the left, back on the right. */
+:root{--bg:#111013;--ink:#f5f2f3;--mute:#a59ca0;--red:#c8102e;--gold:#ffcb05;--ok:#3ddc84;--panel:#1d1a1e}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system,system-ui,Segoe UI,Roboto,sans-serif}
+body{display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px}
+header h1{font-size:20px;margin:0;font-weight:800}
+.count{font-weight:700;font-variant-numeric:tabular-nums}
+.stage{position:relative;flex:1;min-height:0;background:#000;overflow:hidden}
+video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .35s}
+.flash.on{opacity:.8;transition:none}
+.banner{position:absolute;left:12px;right:12px;bottom:12px;border-radius:16px;padding:14px 16px;background:rgba(17,16,19,.86);backdrop-filter:blur(6px);display:grid;gap:6px}
+.banner b{font-size:clamp(20px,6vw,28px);line-height:1.15}
+.banner small{color:var(--mute)}
+.banner.go{box-shadow:inset 0 0 0 3px var(--ok)}
+.banner.flip{box-shadow:inset 0 0 0 3px var(--gold)}
+.meters{display:flex;gap:12px;font-size:13px;color:var(--mute)}
+.meters i{display:inline-block;width:60px;height:6px;border-radius:3px;background:#333;vertical-align:middle;margin-left:6px;overflow:hidden}
+.meters i b{display:block;height:100%;background:var(--gold);width:0}
+.start{position:absolute;inset:0;display:grid;place-items:center;padding:24px;text-align:center}
+.start div{max-width:440px;display:grid;gap:14px}
+.start p{color:var(--mute);margin:0}
+.controls{display:grid;gap:10px;padding:12px 14px}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+.row>*{flex:1 1 0}
+button,select{font:inherit;font-weight:650;min-height:48px;border-radius:12px;border:1.5px solid #3a3438;background:var(--panel);color:var(--ink);padding:0 14px;cursor:pointer}
+select{font-weight:500;font-size:16px}
+button.pri{background:var(--red);border-color:var(--red)}
+button:disabled{opacity:.45}
+button:focus-visible,select:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+.thumbs{display:flex;gap:8px;overflow-x:auto;padding:0 14px 4px;scroll-snap-type:x mandatory}
+.thumbs img{height:64px;border-radius:6px;flex:none;scroll-snap-align:start}
+label.sl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;align-items:center;font-size:14px;color:var(--mute)}
+input[type=range]{width:100%;accent-color:var(--red)}
+details{font-size:14px;color:var(--mute)}
+details summary{min-height:40px;display:flex;align-items:center;cursor:pointer}
+.err{color:#ff8a9a}
+</style>
+</head>
+<body>
+<header><h1>Card Scanner</h1><span class="count" id="count">0 cards</span></header>
+
+<div class="stage" id="stage">
+  <video id="video" playsinline muted></video>
+  <div class="flash" id="flash"></div>
+  <div class="start" id="start"><div>
+    <b style="font-size:24px">Set up the stand</b>
+    <p>Mount the phone above the stand, clear the stand, then tap Start. Keep the area under the camera empty while it starts. That's how it learns what "no card" looks like.</p>
+    <button class="pri" id="go">Start scanning</button>
+    <p class="err" id="err"></p>
+  </div></div>
+  <div class="banner" id="banner" hidden>
+    <b id="msg">Place a card</b>
+    <small id="sub"></small>
+    <div class="meters"><span>Card<i><b id="mp"></b></i></span><span>Movement<i><b id="mm"></b></i></span></div>
+  </div>
+</div>
+
+<div class="thumbs" id="thumbs"></div>
+<div class="controls">
+  <div class="row">
+    <button id="snap" disabled>Capture now</button>
+    <button id="undo" disabled>Undo last card</button>
+  </div>
+  <button class="pri" id="save" disabled>Save cards to phone</button>
+  <details><summary>Camera and sensitivity</summary>
+    <div style="display:grid;gap:10px;padding-bottom:8px">
+      <select id="cam" aria-label="Camera"></select>
+      <label class="sl">Sensitivity<input type="range" id="sens" min="0.5" max="2" step="0.1" value="1"></label>
+      <button id="recal">Re-learn empty stand</button>
+      <p style="margin:0">If it captures before the card is placed, lower sensitivity. If it never notices the card, raise it. Use the camera list to pick the lens that focuses best at your stand's height.</p>
+    </div>
+  </details>
+</div>
+
+<script>
+{
+const $=s=>document.querySelector(s);
+const video=$('#video'),SW=96;
+const small=document.createElement('canvas'),sx=small.getContext('2d',{willReadFrequently:true});
+const Cap=window.Capacitor,native=!!(Cap&&Cap.isNativePlatform&&Cap.isNativePlatform()),FS=native&&Cap.Plugins?Cap.Plugins.Filesystem:null,KA=native&&Cap.Plugins?Cap.Plugins.KeepAwake:null;
+const b64=b=>new Promise((r,j)=>{const f=new FileReader();f.onload=()=>r(String(f.result).split(',')[1]);f.onerror=j;f.readAsDataURL(b)});
+let stream=null,base=null,prev=null,state='off',stable=0,sawMove=false,gone=0,frontBlob=null,frontSnap=null,cards=[],timer=null,audio=null,wake=null;
+
+function gray(){
+  const vw=video.videoWidth,vh=video.videoHeight;if(!vw)return null;
+  const SH=Math.round(SW*vh/vw);small.width=SW;small.height=SH;sx.drawImage(video,0,0,SW,SH);
+  const d=sx.getImageData(0,0,SW,SH).data,g=new Uint8Array(SW*SH);
+  for(let i=0,p=0;p<g.length;p++,i+=4)g[p]=(d[i]*3+d[i+1]*6+d[i+2])/10;
+  return g;
+}
+function diff(a,b){if(!a||!b||a.length!=b.length)return 1;let n=0;for(let i=0;i<a.length;i++)if(Math.abs(a[i]-b[i])>28)n++;return n/a.length}
+const sens=()=>+$('#sens').value;
+function say(m,s,cls){$('#msg').textContent=m;$('#sub').textContent=s||'';$('#banner').className='banner'+(cls?' '+cls:'')}
+function beep(f){try{audio=audio||new (window.AudioContext||window.webkitAudioContext)();const o=audio.createOscillator(),g=audio.createGain();o.frequency.value=f;g.gain.setValueAtTime(.2,audio.currentTime);g.gain.exponentialRampToValueAtTime(.001,audio.currentTime+.25);o.connect(g).connect(audio.destination);o.start();o.stop(audio.currentTime+.25)}catch(e){}try{navigator.vibrate&&navigator.vibrate(60)}catch(e){}}
+function flash(){const f=$('#flash');f.classList.add('on');setTimeout(()=>f.classList.remove('on'),60)}
+function grab(){const c=document.createElement('canvas');c.width=video.videoWidth;c.height=video.videoHeight;c.getContext('2d').drawImage(video,0,0);return c}
+const toBlob=(c,q)=>new Promise(r=>c.toBlob(r,'image/jpeg',q||.92));
+function loadBlob(b){return new Promise((res,rej)=>{const u=URL.createObjectURL(b),im=new Image();im.onload=()=>{URL.revokeObjectURL(u);res(im)};im.onerror=rej;im.src=u})}
+
+// One image per card: marker strip on top (magenta = front+back, yellow = front only), then the sides.
+async function compose(front,back){
+  const W=front.naturalWidth||front.width,H=front.naturalHeight||front.height,strip=Math.max(24,Math.round(W*0.03));
+  const c=document.createElement('canvas');c.width=back?W*2:W;c.height=H+strip;const x=c.getContext('2d');
+  x.fillStyle=back?'#ff00ff':'#ffff00';x.fillRect(0,0,c.width,strip);
+  x.drawImage(front,0,strip,W,H);if(back)x.drawImage(back,W,strip,W,H);
+  return toBlob(c,.9);
+}
+async function addCard(back){
+  const fi=await loadBlob(frontBlob),blob=await compose(fi,back||null);frontBlob=null;
+  const n=cards.length+1,name=`card-${String(n).padStart(3,'0')}-${Date.now()}.jpg`;
+  const card={blob,name,url:URL.createObjectURL(blob)};cards.push(card);
+  if(FS){try{await FS.writeFile({path:'CardScans/'+name,data:await b64(blob),directory:'DOCUMENTS',recursive:true});card.saved=true}catch(e){card.saved=false;say('Couldn’t save to the phone',String(e.message||e))}}
+  renderThumbs();
+}
+function renderThumbs(){
+  $('#count').textContent=cards.length+(cards.length==1?' card':' cards');
+  $('#thumbs').innerHTML='';cards.forEach(c=>{const i=document.createElement('img');i.src=c.url;i.alt='';$('#thumbs').appendChild(i)});
+  $('#thumbs').scrollLeft=1e6;$('#undo').disabled=!cards.length;$('#save').disabled=!cards.length;
+  $('#save').textContent=cards.length?`Save ${cards.length} card${cards.length>1?'s':''} to phone`:'Save cards to phone';
+  if(FS){$('#save').disabled=true;$('#save').textContent=cards.length?`${cards.filter(c=>c.saved).length} saved in Documents › CardScans`:'Cards save automatically to Documents › CardScans'}
+}
+async function captureFront(){frontBlob=await toBlob(grab());frontSnap=prev;flash();beep(880);state='flip';sawMove=false;stable=0;say('Front captured. Flip the card','Turn it over in the same spot.','flip')}
+async function captureBack(){const b=await toBlob(grab());const bi=await loadBlob(b);flash();beep(1320);await addCard(bi);state='remove';gone=0;say('Done. Remove the card',`Card ${cards.length} saved.`,'go')}
+
+function tick(){
+  const g=gray();if(!g)return;
+  const pres=diff(g,base),move=diff(g,prev);prev=g;
+  $('#mp').style.width=Math.min(100,pres*400)+'%';$('#mm').style.width=Math.min(100,move*1500)+'%';
+  const P=0.08/sens(),A=0.03/sens(),M=0.006*sens(),need=8;
+  if(state=='empty'){
+    if(pres>P){state='front';stable=0;say('Hold still…','Taking the front.')}
+    else if(move<M&&pres<P/3)base=g; // follow slow lighting changes
+  }else if(state=='front'){
+    if(pres<A){state='empty';say('Place a card','Front side up.');return}
+    stable=move<M?stable+1:0;if(stable>=need){state='busy';captureFront()}
+  }else if(state=='flip'){
+    if(pres<A){gone++;if(gone>10){state='busy';addCard(null).then(()=>{state='empty';say('Saved front only','Place the next card.')})}return}
+    gone=0;
+    if(move>0.03)sawMove=true;
+    stable=sawMove&&move<M?stable+1:0;
+    if(stable>=need){if(diff(g,frontSnap)>0.05){state='busy';captureBack()}else{sawMove=false;stable=0;say('Still showing the front','Flip the card over.','flip')}}
+  }else if(state=='remove'){
+    gone=pres<A?gone+1:0;if(gone>=5){state='empty';say('Place the next card','Front side up.')}
+  }
+}
+async function listCams(){
+  try{const ds=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind=='videoinput');const curId=stream&&stream.getVideoTracks()[0].getSettings().deviceId;
+    $('#cam').innerHTML='';ds.forEach((d,i)=>{const o=document.createElement('option');o.value=d.deviceId;o.textContent=d.label||('Camera '+(i+1));if(d.deviceId==curId)o.selected=true;$('#cam').appendChild(o)})}catch(e){}
+}
+async function startCam(deviceId){
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  const v=deviceId?{deviceId:{exact:deviceId},width:{ideal:3840},height:{ideal:2160}}:{facingMode:{ideal:'environment'},width:{ideal:3840},height:{ideal:2160}};
+  stream=await navigator.mediaDevices.getUserMedia({video:v,audio:false});
+  video.srcObject=stream;await video.play();
+  await new Promise(r=>setTimeout(r,900));
+  base=gray();prev=base;state='empty';say('Place a card','Front side up, centred under the camera.');
+}
+$('#go').addEventListener('click',async()=>{
+  $('#err').textContent='';
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){$('#err').textContent='This browser can’t use the camera here. Open this page in Safari or Chrome from an https:// address.';return}
+  try{
+    beep(1);await startCam();await listCams();
+    $('#start').hidden=true;$('#banner').hidden=false;$('#snap').disabled=false;
+    timer=setInterval(tick,150);
+    try{if(KA)await KA.keepAwake();else wake=await navigator.wakeLock.request('screen')}catch(e){}
+    if(FS)try{await FS.requestPermissions()}catch(e){}
+    renderThumbs();
+  }catch(e){$('#err').textContent='Camera blocked: '+(e.message||e.name)+'. Allow camera access for this site and try again.'}
+});
+document.addEventListener('visibilitychange',async()=>{if(document.visibilityState=='visible'&&stream&&!wake)try{wake=await navigator.wakeLock.request('screen')}catch(e){}});
+$('#cam').addEventListener('change',async e=>{try{await startCam(e.target.value)}catch(err){say('Couldn’t switch camera',String(err.message||err))}});
+$('#recal').addEventListener('click',()=>{base=gray();prev=base;state='empty';frontBlob=null;say('Place a card','Empty stand re-learned.')});
+$('#snap').addEventListener('click',()=>{if(state=='flip')captureBack();else if(state=='empty'||state=='front'||state=='remove'){state='busy';captureFront()}});
+$('#undo').addEventListener('click',async()=>{const c=cards.pop();if(c){URL.revokeObjectURL(c.url);if(FS&&c.saved)try{await FS.deleteFile({path:'CardScans/'+c.name,directory:'DOCUMENTS'})}catch(e){}}renderThumbs()});
+$('#save').addEventListener('click',async()=>{
+  const files=cards.map(c=>new File([c.blob],c.name,{type:'image/jpeg'}));
+  try{if(navigator.canShare&&navigator.canShare({files})){await navigator.share({files,title:'Card scans'});return}}catch(e){if(e.name=='AbortError')return}
+  cards.forEach(c=>{const a=document.createElement('a');a.href=c.url;a.download=c.name;document.body.appendChild(a);a.click();a.remove()});
+});
+if(!native&&'serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+window.addEventListener('beforeunload',e=>{if(!FS&&cards.length){e.preventDefault();e.returnValue=''}});
+}
+</script>
+</body>
+</html>
