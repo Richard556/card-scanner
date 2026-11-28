@@ -147,6 +147,16 @@ function findCard(d,W,H){
     return {L:r.L+L,R:r.L+R,T:r.T+T,B:r.T+B,angle:isNaN(x1)||isNaN(x2)?0:Math.atan2(x2-x1,y2-y1),bg};
   };
   const score=b=>{const q=(b.R-b.L)/(b.B-b.T);return Math.min(Math.abs(Math.log(q/CARD)),Math.abs(Math.log(q*CARD)))};
+  // Measure the tilt on the chosen card itself, along both side edges, looking a little outside its box.
+  const tilt=(b)=>{
+    const bg=b.bg,w=b.R-b.L,h=b.B-b.T,pad=Math.round(w*0.08),far=(x,y)=>{const k=(y*W+x)*4,p=d[k]-bg[0],q=d[k+1]-bg[1],r=d[k+2]-bg[2];return p*p+q*q+r*r>3025};
+    const edge=(y,dir)=>{const s=dir>0?Math.max(0,b.L-pad):Math.min(W-1,b.R+pad),e=dir>0?b.L+Math.round(w*0.2):b.R-Math.round(w*0.2);
+      for(let x=s;dir>0?x<e:x>e;x+=dir)if(far(x,y)&&far(x+dir,y)&&far(x+2*dir,y))return x;return NaN};
+    const at=(f,dir)=>{const yc=Math.round(b.T+f*h),a=[];for(let k=-6;k<=6;k+=2)a.push(edge(yc+k,dir));return median(a.filter(v=>!isNaN(v)))};
+    const angs=[1,-1].map(dir=>{const x1=at(0.15,dir),x2=at(0.85,dir);return isNaN(x1)||isNaN(x2)?NaN:Math.atan2(x2-x1,0.7*h)}).filter(v=>!isNaN(v));
+    if(!angs.length)return 0;if(angs.length==2&&Math.abs(angs[0]-angs[1])>0.02)return Math.abs(angs[0])<Math.abs(angs[1])?angs[0]:angs[1];
+    return angs.reduce((a,v)=>a+v,0)/angs.length;
+  };
   let region={L:0,R:W-1,T:0,B:H-1};const cands=[],fill=ringColor(region);
   for(let lv=0;lv<4;lv++){
     const b=boxIn(region,ringColor(region));if(!b)break;
@@ -161,30 +171,141 @@ function findCard(d,W,H){
   // The card is the most card-shaped box; on a tie, the outer one (a card's own art can look card-shaped too).
   let best=cands[0];for(const c of cands)if(score(c)<score(best)-0.04)best=c;
   if(score(best)>Math.log(1.3))return {ok:false,bg:fill};
-  return {ok:true,L:best.L,R:best.R,T:best.T,B:best.B,angle:best.angle,bg:fill};
+  return {ok:true,L:best.L,R:best.R,T:best.T,B:best.B,angle:tilt(best),bg:fill,cbg:best.bg};
 }
-// Scan inward from each edge to find where the border colour ends.
+// Find each inner border: average the brightness change across the edge along the middle of the card,
+// so sparkle and texture cancel out and straight frame lines stand out. Pokemon borders sit a few percent
+// in from the edge, so pick the left/right (and top/bottom) lines as a pair whose total looks like a real border.
 function findInner(d,W,H,b){
-  const cw=b.R-b.L,ch=b.B-b.T;
-  const get=(x,y)=>{const i=(Math.round(y)*W+Math.round(x))*4;return [d[i],d[i+1],d[i+2]]};
-  const far=(p,c)=>{const a=p[0]-c[0],e=p[1]-c[1],f=p[2]-c[2];return a*a+e*e+f*f>1600};
+  const cw=b.R-b.L,ch=b.B-b.T,cl=(v,m)=>Math.max(0,Math.min(m,Math.round(v)));
+  const px=(x,y)=>{const i=(cl(y,H-1)*W+cl(x,W-1))*4;return d[i]+d[i+1]+d[i+2]};
   const pt={l:(o,t)=>[b.L+o,b.T+t*ch],r:(o,t)=>[b.R-o,b.T+t*ch],t:(o,t)=>[b.L+t*cw,b.T+o],b:(o,t)=>[b.L+t*cw,b.B-o]};
-  const out={},sure={};
+  const lo=Math.max(3,Math.round(cw*0.016)),hi=Math.round(cw*0.12),N=90;
+  const peaks={},info={};
   for(const s of ['l','r','t','b']){
-    const hits=[];
-    for(let k=0;k<=30;k++){
-      const t=0.25+0.5*k/30,ref=[0,0,0];let n=0;
-      for(let o=Math.round(cw*0.008);o<=Math.round(cw*0.015);o++){const p=get(...pt[s](o,t));ref[0]+=p[0];ref[1]+=p[1];ref[2]+=p[2];n++}
-      for(let j=0;j<3;j++)ref[j]/=n;
-      for(let o=Math.round(cw*0.017);o<cw*0.16;o++){
-        if(far(get(...pt[s](o,t)),ref)&&far(get(...pt[s](o+1,t)),ref)&&far(get(...pt[s](o+2,t)),ref)){hits.push(o);break}
-      }
+    const prof=new Float32Array(hi+3);
+    for(let o=lo-1;o<=hi+1;o++){let g=0;for(let k=0;k<N;k++){const t=0.15+0.7*k/(N-1),[x1,y1]=pt[s](o-1,t),[x2,y2]=pt[s](o+1,t);g+=Math.abs(px(x2,y2)-px(x1,y1))}prof[o]=g/N}
+    const sm=o=>(prof[o-1]+2*prof[o]+prof[o+1])/4,vals=[];for(let o=lo;o<=hi;o++)vals.push(sm(o));
+    const mx=Math.max(...vals),base=median(vals),list=[];
+    for(let o=lo+1;o<hi;o++){const v=sm(o);if(v>base+0.3*(mx-base)&&v>=sm(o-1)&&v>=sm(o+1)){const a=sm(o-1),c=sm(o+1),den=a-2*v+c;list.push({o:o+(den?0.5*(a-c)/den:0),s:(v-base)/(mx-base+1e-6)})}}
+    peaks[s]=list;info[s]={mx,base};
+  }
+  const out={},sure={};
+  for(const [p,q] of [['l','r'],['t','b']]){
+    let best=null;
+    for(const A of peaks[p].length?peaks[p]:[null])for(const B of peaks[q].length?peaks[q]:[null]){
+      if(!A||!B)continue;const sum=(A.o+B.o)/cw,fit=sum>=0.05&&sum<=0.14?1:0.35;
+      const firstA=peaks[p][0]===A?0.15:0,firstB=peaks[q][0]===B?0.15:0;const sc=(A.s+B.s)*fit+firstA+firstB;
+      if(!best||sc>best.sc)best={sc,A,B};
     }
-    if(hits.length<10){out[s]=null;sure[s]=false;continue}
-    const med=median(hits),mad=median(hits.map(h=>Math.abs(h-med)));
-    out[s]=med;sure[s]=mad<=Math.max(2,cw*0.004);
+    if(best){out[p]=best.A.o;out[q]=best.B.o;const strong=s=>(info[s].mx-info[s].base)>Math.max(12,info[s].base*1.2);sure[p]=strong(p)&&best.A.s>0.6;sure[q]=strong(q)&&best.B.s>0.6}
+    else{out[p]=peaks[p][0]?peaks[p][0].o:null;out[q]=peaks[q][0]?peaks[q][0].o:null;sure[p]=sure[q]=false}
   }
   return {out,sure};
+}
+// Flatten a card photographed at an angle: fit a straight line to each of the card's four edges,
+// intersect them for the corners, then warp that four-sided shape into a true 63 x 88 rectangle.
+function findQuad(d,W,H,a){
+  const CARDR=63/88;
+  const bg=a.cbg,w=a.R-a.L,h=a.B-a.T,pad=Math.round(Math.max(w,h)*0.1);
+  const far=(x,y)=>{if(x<0||y<0||x>=W||y>=H)return false;const k=(y*W+x)*4,p=d[k]-bg[0],q=d[k+1]-bg[1],r=d[k+2]-bg[2];return p*p+q*q+r*r>3025};
+  const hit=(x,y,dx,dy,n)=>{for(let i=0;i<n;i++,x+=dx,y+=dy)if(far(x,y)&&far(x+dx,y+dy)&&far(x+2*dx,y+2*dy))return i;return NaN};
+  const fit=pts=>{ // least squares u = m*v + c, then drop outliers and refit
+    const ls=P=>{const n=P.length;let sv=0,su=0,svv=0,svu=0;for(const[v,u]of P){sv+=v;su+=u;svv+=v*v;svu+=v*u}const den=n*svv-sv*sv;const m=den?(n*svu-sv*su)/den:0;return [m,(su-m*sv)/n]};
+    if(pts.length<8)return null;let [m,c]=ls(pts);
+    const res=pts.map(([v,u])=>Math.abs(u-(m*v+c))),tol=Math.max(2,median(res)*2.5);
+    const keep=pts.filter((p,i)=>res[i]<=tol);if(keep.length<8)return null;[m,c]=ls(keep);return [m,c,median(keep.map(([v,u])=>Math.abs(u-(m*v+c))))];
+  };
+  // From inside the card's border, walk outward to the first run of background.
+  const near=(x,y)=>x>=0&&y>=0&&x<W&&y<H&&!far(x,y);
+  const exit=(x,y,dx,dy,n)=>{for(let i=0;i<n;i++,x+=dx,y+=dy)if(near(x,y)&&near(x+dx,y+dy)&&near(x+2*dx,y+2*dy))return i;return NaN};
+  const S=40,M=[[],[],[],[]],N=[[],[],[],[]],ins=Math.round(w*0.025),reach=pad+Math.round(w*0.1);
+  for(let i=0;i<S;i++){const f=0.12+0.76*i/(S-1),y=Math.round(a.T+f*h),x=Math.round(a.L+f*w);
+    let k=hit(a.L-pad,y,1,0,pad*2+w*0.2);if(!isNaN(k))M[0].push([y,a.L-pad+k]);
+    k=hit(a.R+pad,y,-1,0,pad*2+w*0.2);if(!isNaN(k))M[1].push([y,a.R+pad-k]);
+    k=hit(x,a.T-pad,0,1,pad*2+h*0.2);if(!isNaN(k))M[2].push([x,a.T-pad+k]);
+    k=hit(x,a.B+pad,0,-1,pad*2+h*0.2);if(!isNaN(k))M[3].push([x,a.B+pad-k]);
+    k=exit(a.L+ins,y,-1,0,pad+ins);if(!isNaN(k))N[0].push([y,a.L+ins-k+1]);
+    k=exit(a.R-ins,y,1,0,pad+ins);if(!isNaN(k))N[1].push([y,a.R-ins+k-1]);
+    k=exit(x,a.T+ins,0,-1,pad+ins);if(!isNaN(k))N[2].push([x,a.T+ins-k+1]);
+    k=exit(x,a.B-ins,0,1,pad+ins);if(!isNaN(k))N[3].push([x,a.B-ins+k-1]);}
+  // Sharpest colour change near the expected edge (works on shaded or textured backgrounds).
+  const G=[[],[],[],[]],gw=Math.round(w*0.05);
+  const col=(x,y)=>{const k=(Math.max(0,Math.min(H-1,y))*W+Math.max(0,Math.min(W-1,x)))*4;return [d[k],d[k+1],d[k+2]]};
+  const grad=(x,y,dx,dy)=>{const p=col(x-dx*2,y-dy*2),q=col(x+dx*2,y+dy*2);return Math.abs(p[0]-q[0])+Math.abs(p[1]-q[1])+Math.abs(p[2]-q[2])};
+  const sharp=(x0,y0,dx,dy,n)=>{let best=-1,bi=NaN;for(let i=0;i<n;i++){const g=grad(x0+dx*i,y0+dy*i,dx,dy);if(g>best){best=g;bi=i}}return best>60?bi:NaN};
+  for(let i=0;i<S;i++){const f=0.12+0.76*i/(S-1),y=Math.round(a.T+f*h),x=Math.round(a.L+f*w);
+    let k=sharp(a.L-pad,y,1,0,reach);if(!isNaN(k))G[0].push([y,a.L-pad+k]);
+    k=sharp(a.R+pad,y,-1,0,reach);if(!isNaN(k))G[1].push([y,a.R+pad-k]);
+    k=sharp(x,a.T-pad,0,1,reach);if(!isNaN(k))G[2].push([x,a.T-pad+k]);
+    k=sharp(x,a.B+pad,0,-1,reach);if(!isNaN(k))G[3].push([x,a.B+pad-k]);}
+  // Enter the card where the pixels first match the card's own border colour (skips shadows).
+  const E=[[],[],[],[]];
+  // Each side's border colour: the most common non-background colour just inside that edge.
+  const mode=pts=>{const bins=new Map();let n=0;for(const [x,y] of pts){if(!far(x,y))continue;const c=col(x,y),key=(c[0]>>5)<<6|(c[1]>>5)<<3|(c[2]>>5);let e=bins.get(key);if(!e){e=[0,0,0,0];bins.set(key,e)}e[0]+=c[0];e[1]+=c[1];e[2]+=c[2];e[3]++;n++}
+    let top=null;for(const e of bins.values())if(!top||e[3]>top[3])top=e;return n>=10&&top?[top[0]/top[3],top[1]/top[3],top[2]/top[3]]:null};
+  const sidePts=fn=>{const P=[];for(let i=0;i<50;i++){const t=0.15+0.7*i/49;for(const o of [ins,Math.round(ins*1.3),Math.round(ins*1.6)])P.push(fn(t,o))}return P};
+  const bc=[sidePts((t,o)=>[a.L+o,Math.round(a.T+t*h)]),sidePts((t,o)=>[a.R-o,Math.round(a.T+t*h)]),sidePts((t,o)=>[Math.round(a.L+t*w),a.T+o]),sidePts((t,o)=>[Math.round(a.L+t*w),a.B-o])].map(mode);
+  const any=bc.find(Boolean);if(!any)return null;for(let i=0;i<4;i++)if(!bc[i])bc[i]=any;
+  const like=(x,y,c)=>{const p=col(x,y),u=p[0]-c[0],v=p[1]-c[1],z=p[2]-c[2];return u*u+v*v+z*z<6400};
+  const enter=(x,y,dx,dy,n,c)=>{for(let i=0;i<n;i++,x+=dx,y+=dy)if(like(x,y,c)&&like(x+dx,y+dy,c)&&like(x+2*dx,y+2*dy,c))return i;return NaN};
+  for(let i=0;i<S;i++){const f=0.12+0.76*i/(S-1),y=Math.round(a.T+f*h),x=Math.round(a.L+f*w);
+    let k=enter(a.L-pad,y,1,0,reach,bc[0]);if(!isNaN(k))E[0].push([y,a.L-pad+k]);
+    k=enter(a.R+pad,y,-1,0,reach,bc[1]);if(!isNaN(k))E[1].push([y,a.R+pad-k]);
+    k=enter(x,a.T-pad,0,1,reach,bc[2]);if(!isNaN(k))E[2].push([x,a.T-pad+k]);
+    k=enter(x,a.B+pad,0,-1,reach,bc[3]);if(!isNaN(k))E[3].push([x,a.B+pad-k]);}
+  // First strong edge walking outward from inside the card, and walking inward from outside.
+  const firstStrong=(x0,y0,dx,dy,n)=>{const g=[];for(let i=0;i<n;i++)g.push(grad(x0+dx*i,y0+dy*i,dx,dy));const mx=Math.max(...g);if(mx<60)return NaN;
+    for(let i=1;i<n-1;i++)if(g[i]>=mx*0.6&&g[i]>=g[i-1]&&g[i]>=g[i+1])return i;return NaN};
+  const FI=[[],[],[],[]],FO=[[],[],[],[]],dep=Math.round(w*0.035);
+  for(let i=0;i<S;i++){const f=0.12+0.76*i/(S-1),y=Math.round(a.T+f*h),x=Math.round(a.L+f*w);
+    let k=firstStrong(a.L+dep,y,-1,0,pad+dep);if(!isNaN(k))FI[0].push([y,a.L+dep-k]);
+    k=firstStrong(a.R-dep,y,1,0,pad+dep);if(!isNaN(k))FI[1].push([y,a.R-dep+k]);
+    k=firstStrong(x,a.T+dep,0,-1,pad+dep);if(!isNaN(k))FI[2].push([x,a.T+dep-k]);
+    k=firstStrong(x,a.B-dep,0,1,pad+dep);if(!isNaN(k))FI[3].push([x,a.B-dep+k]);
+    k=firstStrong(a.L-pad,y,1,0,reach);if(!isNaN(k))FO[0].push([y,a.L-pad+k]);
+    k=firstStrong(a.R+pad,y,-1,0,reach);if(!isNaN(k))FO[1].push([y,a.R+pad-k]);
+    k=firstStrong(x,a.T-pad,0,1,reach);if(!isNaN(k))FO[2].push([x,a.T-pad+k]);
+    k=firstStrong(x,a.B+pad,0,-1,reach);if(!isNaN(k))FO[3].push([x,a.B+pad-k]);}
+  // Every method proposes a line per side; keep the straight ones (duplicates merged).
+  // Lines are compared by where they cross the middle of the side; agreeing methods add support.
+  const cands=[0,1,2,3].map(i=>{const out=[],midv=i<2?a.T+h/2:a.L+w/2;for(const [wt,P] of [[2,FO[i]],[1.5,G[i]],[1,E[i]],[0.5,FI[i]],[0.5,M[i]],[0.5,N[i]]]){const f=fit(P);if(!f||f[2]>Math.max(3,w*0.012))continue;
+    const pos=f[0]*midv+f[1],same=out.find(o=>Math.abs(o.pos-pos)<Math.max(3,w*0.006)&&Math.abs(o.f[0]-f[0])<0.015);if(same){same.n+=wt;if(f[2]<same.f[2])same.f=f}else out.push({f,pos,n:wt})}return out});
+  if(cands.some(c=>!c.length))return null;
+  const X=(v,hz)=>{const y=(hz[0]*v[1]+hz[1])/(1-hz[0]*v[0]);return [v[0]*y+v[1],y]};
+  const len=(p,q)=>Math.hypot(p[0]-q[0],p[1]-q[1]);
+  let best=null;
+  for(const L0 of cands[0])for(const R0 of cands[1])for(const T0 of cands[2])for(const B0 of cands[3]){
+    const l=L0.f,r=R0.f,t=T0.f,b=B0.f,sup=1/L0.n+1/R0.n+1/T0.n+1/B0.n,q=[X(l,t),X(r,t),X(r,b),X(l,b)],tw=len(q[0],q[1]),bw=len(q[3],q[2]),lh=len(q[0],q[3]),rh=len(q[1],q[2]);
+    if(!(tw>0&&bw>0&&lh>0&&rh>0))continue;
+    const ratio=(tw+bw)/(lh+rh),sc=3*sup+30*Math.max(0,Math.abs(Math.log(ratio/CARDR))-0.06)+4*(Math.abs(Math.log(tw/bw))+Math.abs(Math.log(lh/rh)))+(l[2]+r[2]+t[2]+b[2])/w*100;
+    if(!best||sc<best.sc)best={sc,q,ratio,res:Math.max(l[2],r[2],t[2],b[2])};
+  }
+  if(!best)return null;
+  const q=best.q,ww=(len(q[0],q[1])+len(q[3],q[2]))/2,hh=(len(q[0],q[3])+len(q[1],q[2]))/2,ratio=best.ratio;
+  const ok=ratio>0.6&&ratio<0.84&&Math.abs(len(q[0],q[1])/len(q[3],q[2])-1)<0.25&&Math.abs(len(q[0],q[3])/len(q[1],q[2])-1)<0.25&&ww>w*0.6&&hh>h*0.6;
+  return ok?q:null;
+}
+// Homography mapping the unit rectangle corners to quad q (TL,TR,BR,BL).
+function homography(q){
+  const [x0,y0]=q[0],[x1,y1]=q[1],[x2,y2]=q[2],[x3,y3]=q[3];
+  const dx1=x1-x2,dx2=x3-x2,dy1=y1-y2,dy2=y3-y2,sx=x0-x1+x2-x3,sy=y0-y1+y2-y3,den=dx1*dy2-dx2*dy1;
+  const g=(sx*dy2-dx2*sy)/den,h=(dx1*sy-sx*dy1)/den;
+  return [x1-x0+g*x1,x3-x0+h*x3,x0,y1-y0+g*y1,y3-y0+h*y3,y0,g,h];
+}
+// Returns a canvas holding the flattened card with a small margin, plus the card box inside it.
+function warpCard(src,q,outW){
+  const cw=outW||900,chh=Math.round(cw*88/63),m=Math.round(cw*0.03),OW=cw+2*m,OH=chh+2*m;
+  const sd=src.getContext('2d',{willReadFrequently:true}).getImageData(0,0,src.width,src.height).data,SW=src.width,SH=src.height;
+  const o=document.createElement('canvas');o.width=OW;o.height=OH;const ox=o.getContext('2d'),img=ox.createImageData(OW,OH),od=img.data;
+  const [a,b,c,d,e,f,g,h]=homography(q);
+  for(let y=0;y<OH;y++){const v=(y-m)/chh;for(let x=0;x<OW;x++){const u=(x-m)/cw,z=g*u+h*v+1,X=(a*u+b*v+c)/z,Y=(d*u+e*v+f)/z;
+    const x0=Math.floor(X),y0=Math.floor(Y),k=(y*OW+x)*4;
+    if(x0<0||y0<0||x0>=SW-1||y0>=SH-1){od[k+3]=255;continue}
+    const fx=X-x0,fy=Y-y0,i=(y0*SW+x0)*4,j=i+SW*4;
+    for(let ch=0;ch<3;ch++)od[k+ch]=(sd[i+ch]*(1-fx)+sd[i+4+ch]*fx)*(1-fy)+(sd[j+ch]*(1-fx)+sd[j+4+ch]*fx)*fy;od[k+3]=255}}
+  ox.putImageData(img,0,0);
+  return {canvas:o,box:{L:m,R:m+cw,T:m,B:m+chh}};
 }
 /*ENDPURE*/
 const $=s=>document.querySelector(s);
@@ -199,10 +320,12 @@ const pix=c=>c.getContext('2d',{willReadFrequently:true}).getImageData(0,0,c.wid
 function rot(c,ang,bg){const n=document.createElement('canvas');n.width=c.width;n.height=c.height;const x=n.getContext('2d');x.fillStyle=`rgb(${bg.map(Math.round).join(',')})`;x.fillRect(0,0,n.width,n.height);x.translate(n.width/2,n.height/2);x.rotate(ang);x.drawImage(c,-c.width/2,-c.height/2);return n}
 function measure(frame){
   try{
-    let c=scaled(frame,1600);const W=c.width,H=c.height;let a=findCard(pix(c),W,H);
-    if(a.ok&&Math.abs(a.angle)>0.004&&Math.abs(a.angle)<0.2){c=rot(c,a.angle,a.bg);a=findCard(pix(c),W,H)}
+    let c=scaled(frame,1600),W=c.width,H=c.height,a=findCard(pix(c),W,H);
     if(!a.ok)return {ok:false};
-    const {out,sure}=findInner(pix(c),W,H,a),cw=a.R-a.L,d=cw*0.055;
+    const q=findQuad(pix(c),W,H,a);
+    if(q){const wc=warpCard(c,q,1000);c=wc.canvas;W=c.width;H=c.height;a=Object.assign({},a,wc.box)}
+    else if(Math.abs(a.angle)>0.004&&Math.abs(a.angle)<0.2){c=rot(c,a.angle,a.bg);a=findCard(pix(c),W,H);if(!a.ok)return {ok:false}}
+    const {out,sure}=findInner(pix(c),W,H,a),cw=a.R-a.L,d=cw*0.05;
     const l=out.l??d,r=out.r??d,t=out.t??d,b=out.b??d,lr=l/(l+r)*100,tb=t/(t+b)*100;
     const wl=Math.max(lr,100-lr),wt=Math.max(tb,100-tb);
     const th=document.createElement('canvas');th.width=120;th.height=Math.round(120*(a.B-a.T)/cw);th.getContext('2d').drawImage(c,a.L,a.T,cw,a.B-a.T,0,0,th.width,th.height);
