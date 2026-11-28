@@ -348,9 +348,33 @@ function edgeQuad(d,W,H){
       const cv=[cover(Ev,q[0],q[3]),cover(Ev,q[1],q[2]),cover(Eh,q[0],q[1]),cover(Eh,q[3],q[2])];
       if(Math.min(...cv)<0.35)continue;
       const sc2=cv.reduce((s,v)=>s+v,0)-1.5*Math.max(0,Math.abs(Math.log(ratio/CR))-0.05)+0.15*Math.sqrt(tw*lh/(w*h));
-      if(!best||sc2>best.sc)best={sc:sc2,q}}}
+      if(!best||sc2>best.sc)best={sc:sc2,q,ln:[L,Rr,T,Bt]}}}
   if(!best)return null;
-  return best.q.map(([x,y])=>[x/sc,y/sc]);
+  // A card's inner frame is card-shaped too. Step each side outward to a parallel edge if the band
+  // between them is a coloured border (not background, and not just a shadow of the background).
+  const chroma=(x,y)=>{x=Math.max(0,Math.min(w-1,Math.round(x)));y=Math.max(0,Math.min(h-1,Math.round(y)));const i=y*w+x,s=R[i]+G[i]+B[i]+1;return [R[i]/s,G[i]/s,B[i]/s,s/3]};
+  const avg=pts=>{const a=[0,0,0,0];for(const p of pts){const c=chroma(p[0],p[1]);for(let k=0;k<4;k++)a[k]+=c[k]}return a.map(v=>v/pts.length)};
+  let [L,Rr,T,Bt]=best.ln;
+  const quadOf=(L,Rr,T,Bt)=>[cross(L,T),cross(Rr,T),cross(Rr,Bt),cross(L,Bt)];
+  const tryOut=(side)=>{
+    const vert=side<2,pool=vert?V:Hz,cur=[L,Rr,T,Bt][side],dir=side%2==0?-1:1,span=vert?w:h;
+    const q0=quadOf(L,Rr,T,Bt),cwid=(len(q0[0],q0[1])+len(q0[3],q0[2]))/2;
+    const opts=pool.filter(z=>z!==cur&&Math.abs(z.m-cur.m)<0.03&&(z.c-cur.c)*dir>cwid*0.012&&(z.c-cur.c)*dir<cwid*0.07).sort((a,b)=>(b.c-a.c)*dir);
+    for(const z of opts){
+      const ln=[L,Rr,T,Bt];ln[side]=z;const q=quadOf(...ln);if(q.some(p=>p[0]<-2||p[1]<-2||p[0]>w+2||p[1]>h+2))continue;
+      const ends=side==0?[q[0],q[3]]:side==1?[q[1],q[2]]:side==2?[q[0],q[1]]:[q[3],q[2]];
+      const cvz=cover(vert?Ev:Eh,ends[0],ends[1]);if(cvz<0.5)continue;
+      const tw=len(q[0],q[1]),bw=len(q[3],q[2]),lh=len(q[0],q[3]),rh=len(q[1],q[2]),ratio=(tw+bw)/(lh+rh);if(ratio<0.6||ratio>0.84)continue;
+      // sample the band between the two lines, and just outside the new line
+      const gap=Math.abs(z.c-cur.c),band=[],out=[];
+      for(let i=0;i<20;i++){const t=0.15+0.7*i/19,x=ends[0][0]+(ends[1][0]-ends[0][0])*t,y=ends[0][1]+(ends[1][1]-ends[0][1])*t,o=vert?[1,0]:[0,1];
+        band.push([x-o[0]*dir*gap/2,y-o[1]*dir*gap/2]);out.push([x+o[0]*dir*Math.max(3,span*0.012),y+o[1]*dir*Math.max(3,span*0.012)])}
+      const a=avg(band),b=avg(out),dc=Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
+      if(dc>0.035){[L,Rr,T,Bt]=ln;return true}
+    }
+    return false};
+  for(let s=0;s<4;s++)tryOut(s);
+  return quadOf(L,Rr,T,Bt).map(([x,y])=>[x/sc,y/sc]);
 }
 // Sharpen a rough quad at full resolution: re-find each edge as the strongest change near the rough line.
 function refineQuad(d,W,H,q){
