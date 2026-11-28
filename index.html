@@ -173,32 +173,34 @@ function findCard(d,W,H){
   if(score(best)>Math.log(1.3))return {ok:false,bg:fill};
   return {ok:true,L:best.L,R:best.R,T:best.T,B:best.B,angle:tilt(best),bg:fill,cbg:best.bg};
 }
-// Find each inner border: average the brightness change across the edge along the middle of the card,
-// so sparkle and texture cancel out and straight frame lines stand out. Pokemon borders sit a few percent
-// in from the edge, so pick the left/right (and top/bottom) lines as a pair whose total looks like a real border.
+// Find each inner border. A border is a step: one colour on the outside, another on the inside.
+// Compare the average colour just outside each position with the average just inside it, along the
+// middle of the side. Sparkle averages out, and thin printed lines (same colour both sides) cancel out.
+// Pokemon borders sit a few percent in from the edge, so pick the two opposite borders as a sensible pair.
 function findInner(d,W,H,b){
   const cw=b.R-b.L,ch=b.B-b.T,cl=(v,m)=>Math.max(0,Math.min(m,Math.round(v)));
-  const px=(x,y)=>{const i=(cl(y,H-1)*W+cl(x,W-1))*4;return d[i]+d[i+1]+d[i+2]};
   const pt={l:(o,t)=>[b.L+o,b.T+t*ch],r:(o,t)=>[b.R-o,b.T+t*ch],t:(o,t)=>[b.L+t*cw,b.T+o],b:(o,t)=>[b.L+t*cw,b.B-o]};
-  const lo=Math.max(3,Math.round(cw*0.016)),hi=Math.round(cw*0.12),N=90;
+  const lo=Math.max(3,Math.round(cw*0.016)),hi=Math.round(cw*0.12),k=Math.max(2,Math.round(cw*0.006)),N=120;
   const peaks={},info={};
   for(const s of ['l','r','t','b']){
-    const prof=new Float32Array(hi+3);
-    for(let o=lo-1;o<=hi+1;o++){let g=0;for(let k=0;k<N;k++){const t=0.15+0.7*k/(N-1),[x1,y1]=pt[s](o-1,t),[x2,y2]=pt[s](o+1,t);g+=Math.abs(px(x2,y2)-px(x1,y1))}prof[o]=g/N}
-    const sm=o=>(prof[o-1]+2*prof[o]+prof[o+1])/4,vals=[];for(let o=lo;o<=hi;o++)vals.push(sm(o));
-    const mx=Math.max(...vals),base=median(vals),list=[];
-    for(let o=lo+1;o<hi;o++){const v=sm(o);if(v>base+0.3*(mx-base)&&v>=sm(o-1)&&v>=sm(o+1)){const a=sm(o-1),c=sm(o+1),den=a-2*v+c;list.push({o:o+(den?0.5*(a-c)/den:0),s:(v-base)/(mx-base+1e-6)})}}
+    const n=hi+k+2,cp=new Float32Array(n*3);
+    for(let o=0;o<n;o++){let r=0,g=0,bb=0;for(let j=0;j<N;j++){const t=0.12+0.76*j/(N-1),[x,y]=pt[s](o,t),i=(cl(y,H-1)*W+cl(x,W-1))*4;r+=d[i];g+=d[i+1];bb+=d[i+2]}cp[o*3]=r/N;cp[o*3+1]=g/N;cp[o*3+2]=bb/N}
+    const step=o=>{let a=[0,0,0],c=[0,0,0];for(let q=1;q<=k;q++)for(let ch3=0;ch3<3;ch3++){a[ch3]+=cp[(o-q)*3+ch3];c[ch3]+=cp[(o+q)*3+ch3]}return (Math.abs(a[0]-c[0])+Math.abs(a[1]-c[1])+Math.abs(a[2]-c[2]))/k};
+    const st=[];for(let o=lo;o<=hi;o++)st[o]=step(o);
+    const vals=st.slice(lo),mx=Math.max(...vals),base=median(vals),list=[];
+    for(let o=lo+1;o<hi;o++){const v=st[o];if(v>base+0.25*(mx-base)&&v>=st[o-1]&&v>=st[o+1]){const a=st[o-1],c=st[o+1],den=a-2*v+c;list.push({o:o+(den?0.5*(a-c)/den:0),s:(v-base)/(mx-base+1e-6),raw:v})}}
     peaks[s]=list;info[s]={mx,base};
   }
   const out={},sure={};
   for(const [p,q] of [['l','r'],['t','b']]){
     let best=null;
-    for(const A of peaks[p].length?peaks[p]:[null])for(const B of peaks[q].length?peaks[q]:[null]){
-      if(!A||!B)continue;const sum=(A.o+B.o)/cw,fit=sum>=0.05&&sum<=0.13?1:0.35;
-      const firstA=peaks[p][0]===A?0.15:0,firstB=peaks[q][0]===B?0.15:0,asym=Math.abs(A.o-B.o)/(A.o+B.o);const sc=(A.s+B.s)*fit+firstA+firstB-Math.max(0,asym-0.1);
+    for(const A of peaks[p])for(const B of peaks[q]){
+      const sum=(A.o+B.o)/cw,fit=sum>=0.05&&sum<=0.13?1:0.35;
+      const firstA=peaks[p][0]===A?0.15:0,firstB=peaks[q][0]===B?0.15:0,asym=Math.abs(A.o-B.o)/(A.o+B.o);
+      const sc=(A.s+B.s)*fit+firstA+firstB-Math.max(0,asym-0.1);
       if(!best||sc>best.sc)best={sc,A,B};
     }
-    if(best){out[p]=best.A.o;out[q]=best.B.o;const strong=s=>(info[s].mx-info[s].base)>Math.max(12,info[s].base*1.2);sure[p]=strong(p)&&best.A.s>0.6;sure[q]=strong(q)&&best.B.s>0.6}
+    if(best){out[p]=best.A.o;out[q]=best.B.o;const strong=s=>info[s].mx>Math.max(18,info[s].base*2.2);const alone=(side,X)=>!peaks[side].some(z=>z!==X&&z.s>0.7&&Math.abs(z.o-X.o)>cw*0.008);sure[p]=strong(p)&&best.A.s>0.6&&alone(p,best.A);sure[q]=strong(q)&&best.B.s>0.6&&alone(q,best.B)}
     else{out[p]=peaks[p][0]?peaks[p][0].o:null;out[q]=peaks[q][0]?peaks[q][0].o:null;sure[p]=sure[q]=false}
   }
   return {out,sure};
